@@ -19,7 +19,6 @@ use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
 use dsql::prelude::{RunQueryDsl as _, SimpleAsyncConnection as _};
 
 use crate::{api::AppState, usecase, usecase::workers};
-use tasks::Executor;
 
 pub(crate) use api::{Api, ROOT_EMAIL, ROOT_PASSWORD, Wallet, as_root};
 
@@ -91,25 +90,14 @@ impl App {
             root_exists: Default::default(),
             stream: Default::default(),
         });
-        let (container, queue, actions) = (&state.container, &state.queue, &state.actions);
-        let jobs = Executor::new(queue.clone(), TICK)
-            .add(workers::index::Index::new(
-                container.clone(),
-                db.clone(),
-                queue.clone(),
-            ))
-            .add(workers::prune::Prune::new(db.clone(), container.clone()))
-            .add(workers::broadcast::Broadcast::new(
-                container.clone(),
-                db.clone(),
-            ))
-            .add(workers::trigger::Round::new(
-                container.clone(),
-                db.clone(),
-                queue.clone(),
-                actions.clone(),
-            ))
-            .run();
+        let jobs = workers::executor(
+            &state.container,
+            &db,
+            &state.queue,
+            &state.actions,
+            TICK,
+        )
+        .run();
         let router = as_root(crate::api::router(state)).await;
         Self {
             api: Api::new(router),

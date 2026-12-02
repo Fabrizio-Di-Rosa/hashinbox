@@ -27,7 +27,6 @@ use std::{sync::Arc, time::Duration};
 use api::AppState;
 use base::Container;
 use config::{AnyError, Cli, Command};
-use tasks::Executor;
 use tracing::instrument::WithSubscriber as _;
 use usecase::{market, workers};
 
@@ -101,34 +100,19 @@ async fn main() -> Result<(), AnyError> {
         stream: httpio::sse::SseStream::default(),
     });
 
-    let (container, db, queue, actions) =
-        (&state.container, &state.db, &state.queue, &state.actions);
-    // Each recurring worker seeds its own jobs when the queue starts: the index job per
-    // network (queueing trigger rounds at the tip, whose sends become broadcast jobs),
-    // one prune job and one market job.
-    let jobs = Executor::new(queue.clone(), TICK)
-        .add(workers::index::Index::new(
-            container.clone(),
-            db.clone(),
-            queue.clone(),
-        ))
-        .add(workers::prune::Prune::new(db.clone(), container.clone()))
-        .add(workers::broadcast::Broadcast::new(
-            container.clone(),
-            db.clone(),
-        ))
-        .add(workers::trigger::Round::new(
-            container.clone(),
-            db.clone(),
-            queue.clone(),
-            actions.clone(),
-        ));
+    let jobs = workers::executor(
+        &state.container,
+        &state.db,
+        &state.queue,
+        &state.actions,
+        TICK,
+    );
     // The market job: every 10 s, each market's quotes into its hourly
     // candles.
     let http = market::client()?;
     let jobs = jobs
         .add(workers::market::Candles::new(
-            db.clone(),
+            state.db.clone(),
             vec![
                 Box::new(market::Binance::new(http.clone())),
                 Box::new(market::Bitstamp::new(http.clone())),
@@ -139,7 +123,7 @@ async fn main() -> Result<(), AnyError> {
             candles,
         ))
         .run();
-    let networks = container.networks().len();
+    let networks = state.container.networks().len();
     let router = api::router(state).merge(face.routes()?);
     let listener = tokio::net::TcpListener::bind(config.bind).await?;
     let bind = config.bind.to_string();
